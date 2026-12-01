@@ -89,6 +89,8 @@ A callback exception, native type error, invalid result type, or blank result ra
 
 The same resolved key is reentrant in one execution context. Different Fibers must acquire their own locks. Locks are released on handler success or failure. `LockReleaseException` reports a release failure; its `primaryFailure` and `releaseFailure` retain both failures when command execution also failed.
 
+If acquisition throws, the middleware checks ownership and releases any lock it acquired before the failure. If that cleanup fails, `LockReleaseException` retains the acquisition error and the cleanup error.
+
 The callback can mutate shared application objects like any PHP code. Reassigning its command argument does not replace the operation's command. Applications own key collisions, tenant/resource namespaces, and stable callback computations.
 
 ## Middleware order

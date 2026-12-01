@@ -15,6 +15,7 @@ use Componenta\CQRS\Lock\Attribute\Lock;
 use ReflectionObject;
 use Stringable;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\LockInterface;
 use Throwable;
 
 /** Prevents concurrent execution of commands over the same resource. */
@@ -54,9 +55,7 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
 
         $lock = $this->lockFactory->createLock($key, $lockAttr->ttl, autoRelease: false);
 
-        if (!$lock->acquire($lockAttr->blocking)) {
-            throw new LockAcquisitionException($key);
-        }
+        $this->acquire($lock, $key, $lockAttr->blocking);
 
         $this->executionState->enter($key);
         $exception = null;
@@ -74,6 +73,28 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
             } catch (Throwable $releaseException) {
                 throw new LockReleaseException($exception, $releaseException);
             }
+        }
+    }
+
+    private function acquire(LockInterface $lock, string $key, bool $blocking): void
+    {
+        try {
+            $acquired = $lock->acquire($blocking);
+        } catch (Throwable $failure) {
+            // The store may have acquired the resource before its lease refresh failed.
+            try {
+                if ($lock->isAcquired()) {
+                    $lock->release();
+                }
+            } catch (Throwable $cleanupFailure) {
+                throw new LockReleaseException($failure, $cleanupFailure);
+            }
+
+            throw $failure;
+        }
+
+        if (!$acquired) {
+            throw new LockAcquisitionException($key);
         }
     }
 
