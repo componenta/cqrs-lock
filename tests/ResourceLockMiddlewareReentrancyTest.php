@@ -9,8 +9,7 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Operation;
 use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Lock\Attribute\Lock;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\Store\InMemoryStore;
+use Componenta\Lock\MemoryLockManager;
 
 function reentrantLockTestMetadata(Lock $lock): CommandMetadataProviderInterface
 {
@@ -28,8 +27,8 @@ function reentrantLockTestMetadata(Lock $lock): CommandMetadataProviderInterface
 
 it('treats nested dispatch of the same resource as reentrant', function (): void {
     $middleware = new ResourceLockMiddleware(
-        new LockFactory(new InMemoryStore()),
-        reentrantLockTestMetadata(new Lock('resource', blocking: false)),
+        new MemoryLockManager(static fn (): int => 0),
+        reentrantLockTestMetadata(new Lock('resource', waitMilliseconds: 0)),
     );
     $inner = new class () implements OperationHandlerInterface {
         public int $calls = 0;
@@ -68,8 +67,8 @@ it('treats nested dispatch of the same resource as reentrant', function (): void
 
 it('keeps lock ownership isolated between fibers', function (): void {
     $middleware = new ResourceLockMiddleware(
-        new LockFactory(new InMemoryStore()),
-        reentrantLockTestMetadata(new Lock('resource', blocking: false)),
+        new MemoryLockManager(static fn (): int => 0),
+        reentrantLockTestMetadata(new Lock('resource', waitMilliseconds: 0)),
     );
     $holdingHandler = new class () implements OperationHandlerInterface {
         public function handle(OperationInterface $operation): OperationInterface
@@ -102,10 +101,10 @@ it('keeps lock ownership isolated between fibers', function (): void {
 });
 
 it('holds the real lock throughout nested execution and releases it on success or failure', function (bool $fail): void {
-    $factory = new LockFactory(new InMemoryStore());
+    $factory = new MemoryLockManager(static fn (): int => 0);
     $middleware = new ResourceLockMiddleware(
         $factory,
-        reentrantLockTestMetadata(new Lock('account:{id}', blocking: false)),
+        reentrantLockTestMetadata(new Lock('account:{id}', waitMilliseconds: 0)),
     );
     $command = new readonly class {
         public int $id;
@@ -113,9 +112,9 @@ it('holds the real lock throughout nested execution and releases it on success o
     };
     $operation = Operation::create($command);
     $probe = static function () use ($factory): bool {
-        $lock = $factory->createLock('account:42');
-        $acquired = $lock->acquire(false);
-        if ($acquired) {
+        $lock = $factory->tryAcquireLease('account:42', 1000);
+        $acquired = $lock !== null;
+        if ($lock !== null) {
             $lock->release();
         }
 
@@ -167,8 +166,8 @@ it('holds the real lock throughout nested execution and releases it on success o
 
     expect($probe())->toBeTrue();
     // A later call must acquire the lock, not inherit a stale reentrancy marker.
-    $contender = $factory->createLock('account:42');
-    expect($contender->acquire(false))->toBeTrue();
+    $contender = $factory->tryAcquireLease('account:42', 1000);
+    expect($contender)->not->toBeNull();
     try {
         expect(fn () => $middleware->execute($operation, $inner))
             ->toThrow(LockAcquisitionException::class);
@@ -190,18 +189,18 @@ function reentrantLockHandler(Closure $callback): OperationHandlerInterface
 }
 
 it('retains independent resource ownership through three nested dispatches in the same execution context', function (bool $inFiber): void {
-    $factory = new LockFactory(new InMemoryStore());
+    $factory = new MemoryLockManager(static fn (): int => 0);
     $middleware = new ResourceLockMiddleware(
         $factory,
-        reentrantLockTestMetadata(new Lock('resource:{id}', blocking: false)),
+        reentrantLockTestMetadata(new Lock('resource:{id}', waitMilliseconds: 0)),
     );
     $first = Operation::create((object) ['id' => 1]);
     $second = Operation::create((object) ['id' => 2]);
     $terminal = reentrantLockHandler(static fn (OperationInterface $operation): OperationInterface => $operation);
     $probe = static function (int $id) use ($factory): bool {
-        $lock = $factory->createLock("resource:$id");
-        $acquired = $lock->acquire(false);
-        if ($acquired) {
+        $lock = $factory->tryAcquireLease("resource:$id", 1000);
+        $acquired = $lock !== null;
+        if ($lock !== null) {
             $lock->release();
         }
         return $acquired;
@@ -235,8 +234,8 @@ it('retains independent resource ownership through three nested dispatches in th
         // In the same fiber/main context the next dispatch must really acquire
         // its lock, rather than using a leftover depth counter.
         foreach ([$first, $second] as $operation) {
-            $contender = $factory->createLock('resource:' . $operation->command->id);
-            expect($contender->acquire(false))->toBeTrue();
+            $contender = $factory->tryAcquireLease('resource:' . $operation->command->id, 1000);
+            expect($contender)->not->toBeNull();
             try {
                 expect(fn () => $middleware->execute($operation, $terminal))
                     ->toThrow(LockAcquisitionException::class);

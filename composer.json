@@ -8,8 +8,7 @@
         "componenta/cqrs": "^5.0",
         "componenta/lock": "^1.0",
         "php": "^8.5.13",
-        "psr/container": "^2.0",
-        "symfony/lock": "^8.1"
+        "psr/container": "^2.0"
     },
     "require-dev": {
         "pestphp/pest": "^4.0",

@@ -13,10 +13,10 @@ use Componenta\DI\ContainerFactory;
 use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Lock\Attribute\Lock;
 use Componenta\CQRS\Lock\ConfigProvider;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\Store\InMemoryStore;
+use Componenta\Lock\LeaseManagerInterface;
+use Componenta\Lock\MemoryLockManager;
 
-#[Lock('provider.contract', blocking: false)]
+#[Lock('provider.contract', waitMilliseconds: 0)]
 final class LockProviderCommand
 {
 }
@@ -25,34 +25,37 @@ final class LockProviderCommand
     ++$command->resolutions;
 
     return 'provider.contract';
-}, blocking: false)]
+}, waitMilliseconds: 0)]
 final class LockProviderCallbackCommand
 {
     public int $resolutions = 0;
 }
 
 it('uses discovered metadata to hold and release the configured lock', function (object $command): void {
-    $locks = new LockFactory(new InMemoryStore());
+    $locks = new MemoryLockManager(static fn (): int => 0);
     $composition = (new ConfigFactory())->create(
         new Environment([]),
         new \Componenta\CQRS\ConfigProvider(),
         new ConfigProvider(),
-        static fn (): array => [ConfigKey::DEPENDENCIES => [ConfigKey::SERVICES => [LockFactory::class => $locks]]],
+        static fn (): array => [ConfigKey::DEPENDENCIES => [ConfigKey::SERVICES => [LeaseManagerInterface::class => $locks]]],
     );
     $container = (new ContainerFactory())->create($composition->config, $composition->dependencies);
-    $probe = $locks->createLock('provider.contract');
-    $handler = new class ($probe) implements OperationHandlerInterface {
-        public function __construct(private \Symfony\Component\Lock\SharedLockInterface $probe)
+    $handler = new class ($locks) implements OperationHandlerInterface {
+        public function __construct(private LeaseManagerInterface $locks)
         {
         }
         public function handle(OperationInterface $operation): OperationInterface
         {
-            return $operation->withResult(new OperationResult($this->probe->acquire(false)));
+            $probe = $this->locks->tryAcquireLease('provider.contract', 1000);
+            $probe?->release();
+            return $operation->withResult(new OperationResult($probe !== null));
         }
     };
     $result = $container->get(ResourceLockMiddleware::class)->execute(Operation::create($command), $handler);
-    expect($result->result?->value)->toBeFalse()->and($probe->acquire(false))->toBeTrue();
-    $probe->release();
+    expect($result->result?->value)->toBeFalse();
+    $probe = $locks->tryAcquireLease('provider.contract', 1000);
+    expect($probe)->not->toBeNull();
+    expect($probe->release())->toBeTrue();
     if ($command instanceof LockProviderCallbackCommand) {
         expect($command->resolutions)->toBe(1);
     }
@@ -65,12 +68,12 @@ it('registers its factory and rejects invalid lock and metadata services', funct
     expect($config[ConfigKey::DEPENDENCIES][ConfigKey::FACTORIES][ResourceLockMiddleware::class])->toBe($factoryClass);
 
     $container = $this->createMock(\Psr\Container\ContainerInterface::class);
-    $container->expects($this->once())->method('get')->with(LockFactory::class)->willReturn(new stdClass());
-    expect(fn () => (new $factoryClass())($container))->toThrow(LogicException::class, LockFactory::class);
+    $container->expects($this->once())->method('get')->with(LeaseManagerInterface::class)->willReturn(new stdClass());
+    expect(fn () => (new $factoryClass())($container))->toThrow(LogicException::class, LeaseManagerInterface::class);
 
     $container = $this->createStub(\Psr\Container\ContainerInterface::class);
     $container->method('get')->willReturnMap([
-        [LockFactory::class, new LockFactory(new InMemoryStore())],
+        [LeaseManagerInterface::class, new MemoryLockManager(static fn (): int => 0)],
         [\Componenta\CQRS\Command\Metadata\CommandMetadataProviderInterface::class, new stdClass()],
     ]);
     expect(fn () => (new $factoryClass())($container))

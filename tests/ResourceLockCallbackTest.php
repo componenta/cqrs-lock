@@ -18,17 +18,15 @@ use Fiber;
 use RuntimeException;
 use stdClass;
 use Stringable;
-use Symfony\Component\Lock\Key;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\PersistingStoreInterface;
-use Symfony\Component\Lock\Store\InMemoryStore;
 use TypeError;
+use Componenta\CQRS\Tests\Support\RecordingLeaseManager;
+use Componenta\Lock\MemoryLockManager;
 
 #[Lock(static function (InlineKeyCommand $command): string {
     ++$command->resolutions;
 
     return $command->key;
-}, blocking: false)]
+}, waitMilliseconds: 0)]
 final class InlineKeyCommand
 {
     public int $resolutions = 0;
@@ -36,7 +34,7 @@ final class InlineKeyCommand
     public function __construct(public string $key) {}
 }
 
-#[Lock('shared-resource', blocking: false)]
+#[Lock('shared-resource', waitMilliseconds: 0)]
 final readonly class TemplateCommand {}
 
 trait ScopedKey
@@ -51,7 +49,7 @@ trait ScopedKey
     }
 }
 
-#[Lock(self::KEY, blocking: false)]
+#[Lock(self::KEY, waitMilliseconds: 0)]
 final class FirstScopedCommand
 {
     use ScopedKey;
@@ -62,7 +60,7 @@ final class FirstScopedCommand
     public function __construct(public int $id) {}
 }
 
-#[Lock(self::KEY, blocking: false)]
+#[Lock(self::KEY, waitMilliseconds: 0)]
 final class SecondScopedCommand
 {
     use ScopedKey;
@@ -71,40 +69,6 @@ final class SecondScopedCommand
     public int $resolutions = 0;
 
     public function __construct(public int $id) {}
-}
-
-final class RecordingStore implements PersistingStoreInterface
-{
-    public array $saved = [];
-    public array $deleted = [];
-    private InMemoryStore $store;
-
-    public function __construct()
-    {
-        $this->store = new InMemoryStore();
-    }
-
-    public function save(Key $key): void
-    {
-        $this->saved[] = (string) $key;
-        $this->store->save($key);
-    }
-
-    public function delete(Key $key): void
-    {
-        $this->deleted[] = (string) $key;
-        $this->store->delete($key);
-    }
-
-    public function exists(Key $key): bool
-    {
-        return $this->store->exists($key);
-    }
-
-    public function putOffExpiration(Key $key, float $ttl): void
-    {
-        $this->store->putOffExpiration($key, $ttl);
-    }
 }
 
 function metadata(Lock $lock): CommandMetadataProviderInterface
@@ -141,8 +105,8 @@ it('materializes native callbacks without executing them and resolves each curre
         ->and($again)->not->toBe($attribute)
         ->and($first->resolutions)->toBe(0);
 
-    $store = new RecordingStore();
-    $middleware = new ResourceLockMiddleware(new LockFactory($store), $provider);
+    $store = new RecordingLeaseManager();
+    $middleware = new ResourceLockMiddleware($store, $provider);
     $next = handler(static fn (OperationInterface $operation): OperationInterface => $operation);
     foreach ([$first, $second] as $command) {
         $operation = Operation::create($command);
@@ -159,8 +123,8 @@ it('materializes native callbacks without executing them and resolves each curre
 
 it('preserves private static callable scope for two consumers of the same trait on repeated metadata lookups', function (): void {
     $provider = new ReflectionCommandMetadataProvider();
-    $store = new RecordingStore();
-    $middleware = new ResourceLockMiddleware(new LockFactory($store), $provider);
+    $store = new RecordingLeaseManager();
+    $middleware = new ResourceLockMiddleware($store, $provider);
     $next = handler(static fn (OperationInterface $operation): OperationInterface => $operation);
     $commands = [new FirstScopedCommand(1), new SecondScopedCommand(2)];
     foreach ([$commands[0], $commands[1], $commands[1], $commands[0]] as $command) {
@@ -175,16 +139,15 @@ it('preserves private static callable scope for two consumers of the same trait 
 });
 
 it('keeps the callback result opaque and releases the captured resource after command mutation', function (string $key): void {
-    $store = new RecordingStore();
-    $factory = new LockFactory($store);
+    $store = new RecordingLeaseManager();
+    $factory = $store->manager;
     $command = new InlineKeyCommand($key);
     $operation = Operation::create($command);
-    $middleware = new ResourceLockMiddleware($factory, new ReflectionCommandMetadataProvider());
+    $middleware = new ResourceLockMiddleware($store, new ReflectionCommandMetadataProvider());
 
     $result = $middleware->execute($operation, handler(static function (OperationInterface $input) use ($factory, $command, $key, $operation): OperationInterface {
         expect($input)->toBe($operation)->and($input->command)->toBe($command);
-        $contender = $factory->createLock($key);
-        expect($contender->acquire(false))->toBeFalse();
+        expect($factory->tryAcquireLease($key, 1000))->toBeNull();
         $command->key = 'changed-during-handler';
 
         return $input;
@@ -193,15 +156,15 @@ it('keeps the callback result opaque and releases the captured resource after co
     expect($result)->toBe($operation)
         ->and($store->deleted)->toBe([$key])
         ->and($command->resolutions)->toBe(1);
-    $contender = $factory->createLock($key);
-    expect($contender->acquire(false))->toBeTrue();
-    $contender->release();
-})->with(['0', '  resource:{literal}  ', "resource\tvalue"]);
+    $contender = $factory->tryAcquireLease($key, 1000);
+    expect($contender)->not->toBeNull();
+    expect($contender->release())->toBeTrue();
+})->with(['0', '  resource:{literal}  ', str_repeat('x', 512)]);
 
 it('rejects invalid callback keys before touching the lock store or handler', function (mixed $result): void {
-    $store = new RecordingStore();
+    $store = new RecordingLeaseManager();
     $middleware = new ResourceLockMiddleware(
-        new LockFactory($store),
+        $store,
         metadata(new Lock(static fn () => $result)),
     );
     $next = $this->createMock(OperationHandlerInterface::class);
@@ -231,9 +194,9 @@ it('rejects invalid callback keys before touching the lock store or handler', fu
 
 it('preserves callback failures even when the callback reassigns its command argument', function (): void {
     $primary = new RuntimeException('callback-sensitive-text');
-    $store = new RecordingStore();
+    $store = new RecordingLeaseManager();
     $command = new InlineKeyCommand('resource');
-    $middleware = new ResourceLockMiddleware(new LockFactory($store), metadata(new Lock(
+    $middleware = new ResourceLockMiddleware($store, metadata(new Lock(
         static function (&$input) use ($command, $primary): never {
             expect($input)->toBe($command);
             $input = null;
@@ -255,9 +218,9 @@ it('preserves callback failures even when the callback reassigns its command arg
 });
 
 it('wraps native callback signature errors as key resolution failures', function (): void {
-    $store = new RecordingStore();
+    $store = new RecordingLeaseManager();
     $middleware = new ResourceLockMiddleware(
-        new LockFactory($store),
+        $store,
         metadata(new Lock(static function (int $command): string { return 'resource'; })),
     );
     $next = $this->createMock(OperationHandlerInterface::class);
@@ -272,7 +235,7 @@ it('wraps native callback signature errors as key resolution failures', function
 });
 
 it('retains reentrancy and Fiber isolation for freshly resolved callback keys', function (): void {
-    $factory = new LockFactory(new InMemoryStore());
+    $factory = new MemoryLockManager(static fn (): int => 0);
     $middleware = new ResourceLockMiddleware($factory, new ReflectionCommandMetadataProvider());
     $command = new InlineKeyCommand('shared-resource');
     $operation = Operation::create($command);
@@ -296,8 +259,8 @@ it('retains reentrancy and Fiber isolation for freshly resolved callback keys', 
 });
 
 it('shares callback and template ownership and cleans up after a nested failure', function (): void {
-    $store = new RecordingStore();
-    $middleware = new ResourceLockMiddleware(new LockFactory($store), new ReflectionCommandMetadataProvider());
+    $store = new RecordingLeaseManager();
+    $middleware = new ResourceLockMiddleware($store, new ReflectionCommandMetadataProvider());
     $operation = Operation::create(new InlineKeyCommand('shared-resource'));
     $failure = new RuntimeException('nested handler failed');
     $inner = handler(static fn (): never => throw $failure);

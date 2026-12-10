@@ -14,8 +14,9 @@ use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Lock\Attribute\Lock;
 use ReflectionObject;
 use Stringable;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\LockInterface;
+use Componenta\Lock\LeaseManagerInterface;
+use Componenta\Lock\LockException;
+use Componenta\Lock\LockWaiter;
 use Throwable;
 
 /** Prevents concurrent execution of commands over the same resource. */
@@ -24,8 +25,9 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
     private LockExecutionState $executionState;
 
     public function __construct(
-        private LockFactory $lockFactory,
+        private LeaseManagerInterface $leases,
         private CommandMetadataProviderInterface $metadata,
+        private LockWaiter $waiter = new LockWaiter(),
     ) {
         $this->executionState = new LockExecutionState();
     }
@@ -43,23 +45,27 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
             ? $this->resolveCallbackKey($lockAttr->key, $command)
             : $this->resolveKey($lockAttr->key, $command, new ReflectionObject($command));
 
-        if ($this->executionState->contains($key)) {
-            $this->executionState->enter($key);
-
-            try {
-                return $handler->handle($operation);
-            } finally {
-                $this->executionState->leave($key);
+        $existing = $this->executionState->get($key);
+        if ($existing !== null) {
+            if (!$existing->isHeld()) {
+                throw new LockException('The enclosing command lease is no longer held.');
             }
+
+            return $handler->handle($operation);
         }
 
-        $lock = $this->lockFactory->createLock($key, $lockAttr->ttl, autoRelease: false);
+        $lease = $this->waiter->acquireLeaseWithin(
+            $this->leases,
+            $key,
+            $lockAttr->ttlMilliseconds,
+            $lockAttr->waitMilliseconds,
+        );
+        if ($lease === null) {
+            throw new LockAcquisitionException($key);
+        }
 
-        $this->acquire($lock, $key, $lockAttr->blocking);
-
-        $this->executionState->enter($key);
+        $this->executionState->enter($key, $lease);
         $exception = null;
-
         try {
             return $handler->handle($operation);
         } catch (Throwable $e) {
@@ -69,32 +75,12 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
             $this->executionState->leave($key);
 
             try {
-                $lock->release();
+                if (!$lease->release()) {
+                    throw new LockException('Command lease ownership was lost before release.');
+                }
             } catch (Throwable $releaseException) {
                 throw new LockReleaseException($exception, $releaseException);
             }
-        }
-    }
-
-    private function acquire(LockInterface $lock, string $key, bool $blocking): void
-    {
-        try {
-            $acquired = $lock->acquire($blocking);
-        } catch (Throwable $failure) {
-            // The store may have acquired the resource before its lease refresh failed.
-            try {
-                if ($lock->isAcquired()) {
-                    $lock->release();
-                }
-            } catch (Throwable $cleanupFailure) {
-                throw new LockReleaseException($failure, $cleanupFailure);
-            }
-
-            throw $failure;
-        }
-
-        if (!$acquired) {
-            throw new LockAcquisitionException($key);
         }
     }
 

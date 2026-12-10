@@ -8,19 +8,19 @@ use Componenta\CQRS\Command\Metadata\CommandMetadataProviderInterface;
 use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use LogicException;
 use Psr\Container\ContainerInterface;
-use Symfony\Component\Lock\LockFactory;
+use Componenta\Lock\LeaseManagerInterface;
 
 final class ResourceLockMiddlewareFactory
 {
     public function __invoke(ContainerInterface $container): ResourceLockMiddleware
     {
-        $lockFactory = $container->get(LockFactory::class);
+        $leases = $container->get(LeaseManagerInterface::class);
 
-        if (!$lockFactory instanceof LockFactory) {
+        if (!$leases instanceof LeaseManagerInterface) {
             throw new LogicException(sprintf(
-                'Container entry "%s" must be a %s instance.',
-                LockFactory::class,
-                LockFactory::class,
+                'Container entry "%s" must implement %s.',
+                LeaseManagerInterface::class,
+                LeaseManagerInterface::class,
             ));
         }
 
@@ -35,7 +35,7 @@ final class ResourceLockMiddlewareFactory
         }
 
         return new ResourceLockMiddleware(
-            lockFactory: $lockFactory,
+            leases: $leases,
             metadata: $metadata,
         );
     }

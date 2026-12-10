@@ -18,8 +18,8 @@ final readonly class Lock
     /** @param string|(Closure(TCommand): string) $key */
     public function __construct(
         string|Closure $key,
-        public float $ttl = 300.0,
-        public bool $blocking = true,
+        public int $ttlMilliseconds = 300_000,
+        public int $waitMilliseconds = 300_000,
     ) {
         if (is_string($key)) {
             $key = trim($key);
@@ -29,8 +29,11 @@ final readonly class Lock
             }
         }
 
-        if ($ttl <= 0.0 || !is_finite($ttl)) {
-            throw new InvalidArgumentException('Lock TTL must be a positive finite number');
+        if ($ttlMilliseconds < 1) {
+            throw new InvalidArgumentException('Lease TTL must be positive');
+        }
+        if ($waitMilliseconds < 0) {
+            throw new InvalidArgumentException('Lease wait duration must be nonnegative');
         }
 
         $this->key = $key;

@@ -4,17 +4,17 @@ declare(strict_types=1);
 
 namespace Componenta\CQRS\Command\Middleware\Internal;
 
+use Componenta\Lock\LeaseInterface;
 use Fiber;
-use LogicException;
 use WeakMap;
 
-/** @internal */
+/** @internal Retains the outer ownership, independently for each execution context. */
 final class LockExecutionState
 {
-    /** @var array<string, positive-int> */
+    /** @var array<string, LeaseInterface> */
     private array $main = [];
 
-    /** @var WeakMap<object, array<string, positive-int>> */
+    /** @var WeakMap<Fiber, array<string, LeaseInterface>> */
     private WeakMap $fibers;
 
     public function __construct()
@@ -22,68 +22,35 @@ final class LockExecutionState
         $this->fibers = new WeakMap();
     }
 
-    public function contains(string $key): bool
+    public function get(string $key): ?LeaseInterface
     {
         $fiber = Fiber::getCurrent();
-
-        if ($fiber === null) {
-            return isset($this->main[$key]);
-        }
-
-        return isset(($this->fibers[$fiber] ?? [])[$key]);
+        return $fiber === null
+            ? ($this->main[$key] ?? null)
+            : (($this->fibers[$fiber] ?? [])[$key] ?? null);
     }
 
-    public function enter(string $key): void
+    public function enter(string $key, LeaseInterface $lease): void
     {
         $fiber = Fiber::getCurrent();
-
         if ($fiber === null) {
-            $this->main[$key] = ($this->main[$key] ?? 0) + 1;
-
+            $this->main[$key] = $lease;
             return;
         }
-
         $locks = $this->fibers[$fiber] ?? [];
-        $locks[$key] = ($locks[$key] ?? 0) + 1;
+        $locks[$key] = $lease;
         $this->fibers[$fiber] = $locks;
     }
 
     public function leave(string $key): void
     {
         $fiber = Fiber::getCurrent();
-
         if ($fiber === null) {
-            if (!isset($this->main[$key])) {
-                throw new LogicException(sprintf(
-                    'Lock execution state for "%s" is not held in the main context.',
-                    $key,
-                ));
-            }
-
-            if ($this->main[$key] === 1) {
-                unset($this->main[$key]);
-            } else {
-                --$this->main[$key];
-            }
-
+            unset($this->main[$key]);
             return;
         }
-
         $locks = $this->fibers[$fiber] ?? [];
-
-        if (!isset($locks[$key])) {
-            throw new LogicException(sprintf(
-                'Lock execution state for "%s" is not held in the current fiber.',
-                $key,
-            ));
-        }
-
-        if ($locks[$key] === 1) {
-            unset($locks[$key]);
-        } else {
-            --$locks[$key];
-        }
-
+        unset($locks[$key]);
         if ($locks === []) {
             unset($this->fibers[$fiber]);
         } else {
