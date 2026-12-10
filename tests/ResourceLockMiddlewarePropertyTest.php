@@ -10,7 +10,6 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Operation;
 use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Lock\Attribute\Lock;
-use Componenta\CQRS\Tests\Support\RecordingLeaseManager;
 use Componenta\Lock\LeaseInterface;
 use Componenta\Lock\LeaseManagerInterface;
 use Componenta\Lock\LockException;
@@ -27,6 +26,20 @@ final class LockHookedPropertyCommand
             ++self::$reads;
 
             return 'computed';
+        }
+    }
+}
+
+#[Lock('hook:{value}')]
+final class LockBackedHookPropertyCommand
+{
+    public static int $reads = 0;
+
+    public string $value = 'stored' {
+        get {
+            ++self::$reads;
+
+            return $this->value;
         }
     }
 }
@@ -62,37 +75,33 @@ it('propagates acquisition failures without invoking the handler or retrying unc
     }
 })->with([false, true]);
 
-it('rejects hooked lock-key properties without invoking their getters', function (): void {
-    LockHookedPropertyCommand::$reads = 0;
+it('rejects virtual and backed hooked properties before reading or acquiring the key', function (string $commandClass): void {
+    $commandClass::$reads = 0;
+    $manager = new MemoryLockManager(static fn (): int => 0);
     $middleware = new ResourceLockMiddleware(
-        new MemoryLockManager(static fn (): int => 0),
-        lockTestMetadata(new Lock('hook:{value}')),
+        $manager,
+        lockTestMetadata(new Lock('hook:{value}', waitMilliseconds: 0)),
     );
-    $handler = new class () implements OperationHandlerInterface {
-        public bool $called = false;
-
-        public function handle(OperationInterface $operation): OperationInterface
-        {
-            $this->called = true;
-
-            return $operation;
-        }
-    };
+    $handler = $this->createMock(OperationHandlerInterface::class);
+    $handler->expects($this->never())->method('handle');
 
     try {
-        $middleware->execute(
-            Operation::create(new LockHookedPropertyCommand()),
-            $handler,
-        );
-
+        $middleware->execute(Operation::create(new $commandClass()), $handler);
         test()->fail('Expected lock-key resolution to reject a hooked property.');
     } catch (LockKeyResolutionException $exception) {
-        expect($exception->getMessage())->toContain('stored property without hooks');
+        expect($exception->getMessage())->toContain('stored property without hooks', $commandClass, "'value'");
     }
 
-    expect(LockHookedPropertyCommand::$reads)->toBe(0)
-        ->and($handler->called)->toBeFalse();
-});
+    expect($commandClass::$reads)->toBe(0);
+    foreach (['hook:computed', 'hook:stored'] as $key) {
+        $probe = $manager->tryAcquireLease($key, 1);
+        expect($probe)->not->toBeNull();
+        expect($probe->release())->toBeTrue();
+    }
+})->with([
+    'virtual getter' => [LockHookedPropertyCommand::class],
+    'backed getter' => [LockBackedHookPropertyCommand::class],
+]);
 
 it('preserves release failure and any primary handler failure', function (bool $handlerFails): void {
     $primary = $handlerFails ? new RuntimeException('handler failed') : null;
@@ -133,8 +142,15 @@ it('rejects unusable stored properties before acquiring a resource lock or invok
     $middleware = new ResourceLockMiddleware($factory, lockTestMetadata(new Lock('{value}')));
     $handler = $this->createMock(OperationHandlerInterface::class);
     $handler->expects($this->never())->method('handle');
-    expect(fn () => $middleware->execute(Operation::create($command), $handler))
-        ->toThrow(LockKeyResolutionException::class, $message);
+    try {
+        $middleware->execute(Operation::create($command), $handler);
+        test()->fail('Expected resource key resolution failure.');
+    } catch (LockKeyResolutionException $failure) {
+        expect($failure->getMessage())->toContain($message, $command::class);
+        if ($message !== 'resolved to empty string') {
+            expect($failure->getMessage())->toContain("'value'");
+        }
+    }
 })->with([
     'missing property' => [new stdClass(), 'does not exist'],
     'static property' => [new class { public static string $value = 'static'; }, 'must not be static'],
@@ -143,20 +159,37 @@ it('rejects unusable stored properties before acquiring a resource lock or invok
     'empty resolved key' => [new class { public string $value = ''; }, 'resolved to empty string'],
 ]);
 
-it('preserves the resolved key for nullable and Stringable properties', function (mixed $value, string $key): void {
-    $store = new RecordingLeaseManager();
+it('holds the lease for the exact canonical key of a stored value', function (mixed $value, string $key): void {
+    $manager = new MemoryLockManager(static fn (): int => 0);
     $command = new readonly class ($value) {
         public function __construct(public mixed $value) {}
     };
     $operation = Operation::create($command);
-    $handler = $this->createMock(OperationHandlerInterface::class);
-    $handler->expects($this->once())->method('handle')->with($operation)->willReturn($operation);
-    $middleware = new ResourceLockMiddleware($store, lockTestMetadata(new Lock('audit:{value}')));
+    $handler = new class ($manager, $key) implements OperationHandlerInterface {
+        public function __construct(private MemoryLockManager $manager, private string $key) {}
 
-    expect($middleware->execute($operation, $handler))->toBe($operation)
-        ->and($store->saved)->toBe([$key]);
+        public function handle(OperationInterface $operation): OperationInterface
+        {
+            // An independent attempt for the expected resource must contend
+            // while the command is executing, not just after acquisition.
+            expect($this->manager->tryAcquireLease($this->key, 1))->toBeNull();
+            return $operation;
+        }
+    };
+    $middleware = new ResourceLockMiddleware($manager, lockTestMetadata(new Lock('audit:{value}', waitMilliseconds: 0)));
+
+    expect($middleware->execute($operation, $handler))->toBe($operation);
+    $probe = $manager->tryAcquireLease($key, 1);
+    expect($probe)->not->toBeNull();
+    expect($probe->release())->toBeTrue();
 })->with([
     'null' => [null, 'audit:null'],
+    'true' => [true, 'audit:true'],
+    'false' => [false, 'audit:false'],
+    'zero' => [0, 'audit:0'],
+    'negative integer' => [-42, 'audit:-42'],
+    'decimal' => [1.25, 'audit:1.25'],
+    'literal string' => ['001', 'audit:001'],
     'stringable' => [new class implements Stringable {
         public function __toString(): string
         {

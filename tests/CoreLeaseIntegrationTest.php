@@ -83,7 +83,7 @@ it('does not execute a command when contention persists until the waiting deadli
     $handler = $this->createMock(OperationHandlerInterface::class);
     $handler->expects($this->never())->method('handle');
     expect(fn () => $middleware->execute(Operation::create(new WaitingLeaseCommand()), $handler))
-        ->toThrow(LockAcquisitionException::class);
+        ->toThrow(LockAcquisitionException::class, 'unification:wait');
     expect($time)->toBe(30_000_000)->and($holder->isHeld())->toBeTrue();
     expect($holder->release())->toBeTrue();
 });

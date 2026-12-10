@@ -29,3 +29,12 @@ it('rejects negative wait durations and noninteger lifetimes', function (): void
     expect(fn () => new Lock('account', ttlMilliseconds: 0.25))->toThrow(TypeError::class);
     expect(fn () => new Lock('account', ttlMilliseconds: INF))->toThrow(TypeError::class);
 });
+
+
+it('accepts the minimum positive lifetime with immediate acquisition', function (): void {
+    foreach (['resource', static fn (): string => 'resource'] as $key) {
+        $lock = new Lock($key, ttlMilliseconds: 1, waitMilliseconds: 0);
+        expect($lock->ttlMilliseconds)->toBe(1)
+            ->and($lock->waitMilliseconds)->toBe(0);
+    }
+});
