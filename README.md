@@ -102,3 +102,5 @@ The middleware does not refresh a lease during execution. Choose a TTL suitable 
 ## Development
 
 Run `composer test` and `composer analyse`. The [implementation specification](docs/specifications/attribute-callbacks.md) describes the callback contract and acceptance cases; [integration verification](docs/development/integration.md) records dependency revisions and reproducible development setup.
+
+Lock ^2.0 and Clock ^2.1 are provisional unpublished dependencies tested via exact local source fixtures. The middleware uses the same lease and waiting contracts; controlled tests inject the shared Clock objects instead of closure timing arguments.

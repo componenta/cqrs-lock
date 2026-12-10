@@ -60,7 +60,7 @@ foreach ([
     ['retry-then-lock', true],
 ] as [$order, $interrupt]) {
     $clock = new ManualMonotonicClock();
-    $store = new RecordingLeaseManager($clock->nowNanoseconds(...));
+    $store = new RecordingLeaseManager($clock);
     $factory = $store->manager;
     $metadata = new ReflectionCommandMetadataProvider();
     $lock = new ResourceLockMiddleware($store, $metadata);

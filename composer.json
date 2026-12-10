@@ -6,7 +6,7 @@
     "require": {
         "componenta/config": "^4.0",
         "componenta/cqrs": "^5.0",
-        "componenta/lock": "^1.0",
+        "componenta/lock": "^2.0",
         "php": "^8.5.13",
         "php-64bit": "*",
         "psr/container": "^2.0"

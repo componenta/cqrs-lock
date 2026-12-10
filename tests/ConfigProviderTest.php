@@ -14,6 +14,7 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Lock\Attribute\Lock;
 use Componenta\CQRS\Lock\ConfigProvider;
 use Componenta\Lock\LeaseManagerInterface;
+use Componenta\Clock\ManualMonotonicClock;
 use Componenta\Lock\MemoryLockManager;
 
 #[Lock('provider.contract', waitMilliseconds: 0)]
@@ -32,7 +33,7 @@ final class LockProviderCallbackCommand
 }
 
 it('uses discovered metadata to hold and release the configured lock', function (object $command): void {
-    $locks = new MemoryLockManager(static fn (): int => 0);
+    $locks = new MemoryLockManager(new ManualMonotonicClock());
     $composition = (new ConfigFactory())->create(
         new Environment([]),
         new \Componenta\CQRS\ConfigProvider(),
@@ -73,7 +74,7 @@ it('registers its factory and rejects invalid lock and metadata services', funct
 
     $container = $this->createStub(\Psr\Container\ContainerInterface::class);
     $container->method('get')->willReturnMap([
-        [LeaseManagerInterface::class, new MemoryLockManager(static fn (): int => 0)],
+        [LeaseManagerInterface::class, new MemoryLockManager(new ManualMonotonicClock())],
         [\Componenta\CQRS\Command\Metadata\CommandMetadataProviderInterface::class, new stdClass()],
     ]);
     expect(fn () => (new $factoryClass())($container))

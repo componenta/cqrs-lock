@@ -8,6 +8,8 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Operation;
 use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Lock\Attribute\Lock;
+use Componenta\Clock\ManualMonotonicClock;
+use Componenta\Clock\ManualSleeper;
 use Componenta\Lock\MemoryLockManager;
 use Componenta\Lock\LockWaiter;
 use Componenta\Lock\LockException;
@@ -18,7 +20,7 @@ use Componenta\CQRS\Command\Exception\LockReleaseException;
 final class UnifiedLockCommand {}
 
 it('holds the exclusive core lease throughout command handling and releases the same ownership', function (): void {
-    $manager = new MemoryLockManager(static fn (): int => 0);
+    $manager = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider());
     $operation = Operation::create(new UnifiedLockCommand());
     $handler = new class ($manager) implements OperationHandlerInterface {
@@ -45,21 +47,23 @@ final class WaitingLeaseCommand {}
 final class ExpiringLeaseCommand {}
 
 it('waits only within the configured budget and starts the lease at acquisition', function (): void {
-    $time = 0;
-    $now = static function () use (&$time): int { return $time; };
-    $sleep = static function (int $nanoseconds) use (&$time): void { $time += $nanoseconds; };
-    $manager = new MemoryLockManager($now);
+    $clock = new ManualMonotonicClock();
+    $sleep = new ManualSleeper($clock);
+    $manager = new MemoryLockManager($clock);
     $previous = $manager->tryAcquireLease('unification:wait', 15);
     expect($previous)->not->toBeNull();
-    $waiter = new LockWaiter(10, $now, $sleep);
+    $waiter = new LockWaiter(10, $clock, $sleep);
     $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider(), $waiter);
     $operation = Operation::create(new WaitingLeaseCommand());
-    $handler = new class ($manager, $now) implements OperationHandlerInterface {
-        public function __construct(private MemoryLockManager $manager, private Closure $now) {}
+    $handler = new class ($manager, $clock) implements OperationHandlerInterface {
+        public function __construct(private MemoryLockManager $manager, private ManualMonotonicClock $clock) {}
         public function handle(OperationInterface $operation): OperationInterface
         {
-            expect(($this->now)())->toBe(20_000_000);
+            expect($this->clock->nowNanoseconds())->toBe(20_000_000);
             expect($this->manager->tryAcquireLease('unification:wait', 1))->toBeNull();
+            $this->clock->advance(49_999_999);
+            expect($this->clock->nowNanoseconds())->toBe(69_999_999)
+                ->and($this->manager->tryAcquireLease('unification:wait', 1))->toBeNull();
             return $operation;
         }
     };
@@ -71,34 +75,32 @@ it('waits only within the configured budget and starts the lease at acquisition'
 });
 
 it('does not execute a command when contention persists until the waiting deadline', function (): void {
-    $time = 0;
-    $now = static function () use (&$time): int { return $time; };
-    $sleep = static function (int $nanoseconds) use (&$time): void { $time += $nanoseconds; };
-    $manager = new MemoryLockManager($now);
+    $clock = new ManualMonotonicClock();
+    $sleep = new ManualSleeper($clock);
+    $manager = new MemoryLockManager($clock);
     $holder = $manager->tryAcquireLease('unification:wait', 100);
     expect($holder)->not->toBeNull();
     $middleware = new ResourceLockMiddleware(
-        $manager, new ReflectionCommandMetadataProvider(), new LockWaiter(10, $now, $sleep),
+        $manager, new ReflectionCommandMetadataProvider(), new LockWaiter(10, $clock, $sleep),
     );
     $handler = $this->createMock(OperationHandlerInterface::class);
     $handler->expects($this->never())->method('handle');
     expect(fn () => $middleware->execute(Operation::create(new WaitingLeaseCommand()), $handler))
         ->toThrow(LockAcquisitionException::class, 'unification:wait');
-    expect($time)->toBe(30_000_000)->and($holder->isHeld())->toBeTrue();
+    expect($clock->nowNanoseconds())->toBe(30_000_000)->and($holder->isHeld())->toBeTrue();
     expect($holder->release())->toBeTrue();
 });
 
 it('rejects reentrant work after expiry and never releases a successor lease', function (): void {
-    $time = 0;
-    $now = static function () use (&$time): int { return $time; };
-    $manager = new MemoryLockManager($now);
+    $clock = new ManualMonotonicClock();
+    $manager = new MemoryLockManager($clock);
     $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider());
     $operation = Operation::create(new ExpiringLeaseCommand());
     $nested = $this->createMock(OperationHandlerInterface::class);
     $nested->expects($this->never())->method('handle');
     $successor = null;
-    $handler = new class (static function (OperationInterface $operation) use ($manager, $middleware, $nested, &$time, &$successor): OperationInterface {
-        $time = 10_000_000;
+    $handler = new class (static function (OperationInterface $operation) use ($manager, $middleware, $nested, $clock, &$successor): OperationInterface {
+        $clock->advance(10_000_000);
         $successor = $manager->tryAcquireLease('unification:expiry', 100);
         expect($successor)->not->toBeNull();
         return $middleware->execute($operation, $nested);
@@ -122,12 +124,12 @@ it('rejects reentrant work after expiry and never releases a successor lease', f
 });
 
 it('reports lost ownership even if the command handler returns successfully', function (): void {
-    $time = 0;
-    $manager = new MemoryLockManager(static function () use (&$time): int { return $time; });
+    $clock = new ManualMonotonicClock();
+    $manager = new MemoryLockManager($clock);
     $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider());
     $handler = $this->createStub(OperationHandlerInterface::class);
-    $handler->method('handle')->willReturnCallback(static function (OperationInterface $operation) use (&$time): OperationInterface {
-        $time = 10_000_000;
+    $handler->method('handle')->willReturnCallback(static function (OperationInterface $operation) use ($clock): OperationInterface {
+        $clock->advance(10_000_000);
         return $operation;
     });
     try {

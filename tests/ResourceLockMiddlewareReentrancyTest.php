@@ -9,6 +9,7 @@ use Componenta\CQRS\Command\Middleware\ResourceLockMiddleware;
 use Componenta\CQRS\Command\Operation;
 use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Lock\Attribute\Lock;
+use Componenta\Clock\ManualMonotonicClock;
 use Componenta\Lock\MemoryLockManager;
 
 function reentrantLockTestMetadata(Lock $lock): CommandMetadataProviderInterface
@@ -27,7 +28,7 @@ function reentrantLockTestMetadata(Lock $lock): CommandMetadataProviderInterface
 
 it('treats nested dispatch of the same resource as reentrant', function (): void {
     $middleware = new ResourceLockMiddleware(
-        new MemoryLockManager(static fn (): int => 0),
+        new MemoryLockManager(new ManualMonotonicClock()),
         reentrantLockTestMetadata(new Lock('resource', waitMilliseconds: 0)),
     );
     $inner = new class () implements OperationHandlerInterface {
@@ -67,7 +68,7 @@ it('treats nested dispatch of the same resource as reentrant', function (): void
 
 it('keeps lock ownership isolated between fibers', function (): void {
     $middleware = new ResourceLockMiddleware(
-        new MemoryLockManager(static fn (): int => 0),
+        new MemoryLockManager(new ManualMonotonicClock()),
         reentrantLockTestMetadata(new Lock('resource', waitMilliseconds: 0)),
     );
     $holdingHandler = new class () implements OperationHandlerInterface {
@@ -101,7 +102,7 @@ it('keeps lock ownership isolated between fibers', function (): void {
 });
 
 it('holds the real lock throughout nested execution and releases it on success or failure', function (bool $fail): void {
-    $factory = new MemoryLockManager(static fn (): int => 0);
+    $factory = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware(
         $factory,
         reentrantLockTestMetadata(new Lock('account:{id}', waitMilliseconds: 0)),
@@ -189,7 +190,7 @@ function reentrantLockHandler(Closure $callback): OperationHandlerInterface
 }
 
 it('retains independent resource ownership through three nested dispatches in the same execution context', function (bool $inFiber): void {
-    $factory = new MemoryLockManager(static fn (): int => 0);
+    $factory = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware(
         $factory,
         reentrantLockTestMetadata(new Lock('resource:{id}', waitMilliseconds: 0)),

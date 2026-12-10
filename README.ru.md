@@ -4,7 +4,7 @@ Middleware для эксклюзивной аренды ресурса при в
 
 ## Подключение
 
-64-битный PHP 8.5.13+, CQRS 5, Config 4, Lock 1.x. Зарегистрируйте в контейнере `Componenta\Lock\LeaseManagerInterface` и провайдеры CQRS и CQRS Lock, добавьте `ResourceLockMiddleware` в цепочку обработки команд.
+64-битный PHP 8.5.13+, CQRS 5, Config 4, Lock 2.x. Зарегистрируйте в контейнере `Componenta\Lock\LeaseManagerInterface` и провайдеры CQRS и CQRS Lock, добавьте `ResourceLockMiddleware` в цепочку обработки команд.
 
 ```php
 use Componenta\CQRS\Lock\Attribute\Lock;
@@ -25,3 +25,5 @@ final readonly class RebuildAccount
 Неистекающий файловый lock не является арендой. MemoryLockManager годится только для одного процесса. Для нескольких рабочих процессов нужен разделяемый backend аренды. Middleware не продлевает TTL и не гарантирует fencing или откат внешних действий. Внешняя политика Retry не должна автоматически повторять неопределённое получение аренды или команду после ошибки освобождения.
 
 Порядок Lock и Retry определяет, удерживается ли аренда на все попытки или захватывается на каждую. Проверки: `composer test` и `composer analyse`. [Полная документация](README.md).
+
+Зависимости Lock ^2.0 и Clock ^2.1 предварительные, проверяются в CI на точных неопубликованных ревизиях. Релиз не опубликован.

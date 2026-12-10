@@ -20,6 +20,7 @@ use stdClass;
 use Stringable;
 use TypeError;
 use Componenta\CQRS\Tests\Support\RecordingLeaseManager;
+use Componenta\Clock\ManualMonotonicClock;
 use Componenta\Lock\MemoryLockManager;
 
 #[Lock(static function (InlineKeyCommand $command): string {
@@ -235,7 +236,7 @@ it('wraps native callback signature errors as key resolution failures', function
 });
 
 it('retains reentrancy and Fiber isolation for freshly resolved callback keys', function (): void {
-    $factory = new MemoryLockManager(static fn (): int => 0);
+    $factory = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware($factory, new ReflectionCommandMetadataProvider());
     $command = new InlineKeyCommand('shared-resource');
     $operation = Operation::create($command);
@@ -282,7 +283,7 @@ it('shares callback and template ownership and cleans up after a nested failure'
 
 
 it('passes only core-valid keys to successful command execution', function (string $key): void {
-    $manager = new MemoryLockManager(static fn (): int => 0);
+    $manager = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider());
     $command = new InlineKeyCommand($key);
     $next = $this->createMock(OperationHandlerInterface::class);

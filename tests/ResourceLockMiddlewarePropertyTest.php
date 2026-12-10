@@ -14,6 +14,7 @@ use Componenta\Lock\LeaseInterface;
 use Componenta\Lock\LeaseManagerInterface;
 use Componenta\Lock\LockException;
 use Componenta\Lock\IndeterminateLockException;
+use Componenta\Clock\ManualMonotonicClock;
 use Componenta\Lock\MemoryLockManager;
 
 #[Lock('hook:{value}')]
@@ -77,7 +78,7 @@ it('propagates acquisition failures without invoking the handler or retrying unc
 
 it('rejects virtual and backed hooked properties before reading or acquiring the key', function (string $commandClass): void {
     $commandClass::$reads = 0;
-    $manager = new MemoryLockManager(static fn (): int => 0);
+    $manager = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware(
         $manager,
         lockTestMetadata(new Lock('hook:{value}', waitMilliseconds: 0)),
@@ -128,7 +129,7 @@ it('preserves release failure and any primary handler failure', function (bool $
 })->with([false, true]);
 
 it('does not acquire a lock for commands without lock metadata', function (): void {
-    $factory = new MemoryLockManager(static fn (): int => 0);
+    $factory = new MemoryLockManager(new ManualMonotonicClock());
     $metadata = $this->createStub(CommandMetadataProviderInterface::class);
     $metadata->method('get')->willReturn(null);
     $operation = Operation::create(new stdClass());
@@ -138,7 +139,7 @@ it('does not acquire a lock for commands without lock metadata', function (): vo
 });
 
 it('rejects unusable stored properties before acquiring a resource lock or invoking the handler', function (object $command, string $message): void {
-    $factory = new MemoryLockManager(static fn (): int => 0);
+    $factory = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware($factory, lockTestMetadata(new Lock('{value}')));
     $handler = $this->createMock(OperationHandlerInterface::class);
     $handler->expects($this->never())->method('handle');
@@ -160,7 +161,7 @@ it('rejects unusable stored properties before acquiring a resource lock or invok
 ]);
 
 it('holds the lease for the exact canonical key of a stored value', function (mixed $value, string $key): void {
-    $manager = new MemoryLockManager(static fn (): int => 0);
+    $manager = new MemoryLockManager(new ManualMonotonicClock());
     $command = new readonly class ($value) {
         public function __construct(public mixed $value) {}
     };
@@ -270,7 +271,7 @@ it('resolves a successfully initialized lazy property before acquiring its exact
             $object->value = 'initialized';
         });
     }
-    $manager = new MemoryLockManager(static fn (): int => 0);
+    $manager = new MemoryLockManager(new ManualMonotonicClock());
     $middleware = new ResourceLockMiddleware($manager, lockTestMetadata(new Lock('audit:{value}', waitMilliseconds: 0)));
     $operation = Operation::create($command);
     $handler = new class ($manager, $operation) implements OperationHandlerInterface {
