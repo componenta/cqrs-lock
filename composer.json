@@ -4,9 +4,10 @@
     "type": "library",
     "license": "MIT",
     "require": {
-        "php": "^8.5.13",
         "componenta/config": "^4.0",
         "componenta/cqrs": "^5.0",
+        "componenta/lock": "^1.0",
+        "php": "^8.5.13",
         "psr/container": "^2.0",
         "symfony/lock": "^8.1"
     },
