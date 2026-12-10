@@ -1,6 +1,6 @@
 # CQRS Lock consolidation
 
-Status: implemented on the unification branch; functional and static matrix passed. Pipeline integration follow-up and further quality audit remain open; no release authorized.
+Status: implemented on the unification branch; functional and static matrix passed. Both pipeline orders passed; coverage and full mutation audit remain open; no release authorized.
 
 The middleware directly consumes the released Componenta Lock 1.x lease manager and waiting policy. Symfony Lock and its store-specific acquisition/cleanup protocol have been removed. No compatibility alias or duplicate lease manager.
 

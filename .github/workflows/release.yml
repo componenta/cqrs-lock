@@ -60,6 +60,24 @@ jobs:
       - name: Verify the Lock and Retry pipeline topology
         run: php integration/lock-retry.php vendor/componenta/cqrs-retry/src
 
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5.13'
+          coverage: xdebug
+          tools: composer:v2
+      - name: Configure Composer authentication
+        run: composer config --global github-oauth.github.com "${{ github.token }}"
+      - run: composer validate --strict
+      - run: composer update --with componenta/lock:1.0.0 --no-interaction --prefer-dist --no-progress
+      - run: composer test:coverage
+      - run: composer test:mutation
+
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')
     needs: verify
