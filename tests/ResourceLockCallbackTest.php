@@ -279,3 +279,14 @@ it('shares callback and template ownership and cleans up after a nested failure'
         ->and($store->saved)->toBe(['shared-resource', 'shared-resource'])
         ->and($store->deleted)->toBe($store->saved);
 });
+
+
+it('passes only core-valid keys to successful command execution', function (string $key): void {
+    $manager = new MemoryLockManager(static fn (): int => 0);
+    $middleware = new ResourceLockMiddleware($manager, new ReflectionCommandMetadataProvider());
+    $command = new InlineKeyCommand($key);
+    $next = $this->createMock(OperationHandlerInterface::class);
+    $next->expects($this->never())->method('handle');
+    expect(fn () => $middleware->execute(Operation::create($command), $next))->toThrow(\InvalidArgumentException::class);
+    expect($command->resolutions)->toBe(1);
+})->with(["resource\tvalue", str_repeat('x', 513)]);

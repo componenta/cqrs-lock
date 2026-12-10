@@ -1,5 +1,7 @@
 # Callable lock-key resolvers
 
+> Historical v4 specification. Lock backend, duration parameters and waiting rules are superseded on the unification branch by [the new contract](lock-unification.md). Callback resolution behavior remains applicable subject to the core key contract.
+
 **Readiness:** `implemented` — verified against the latest compatible library graph; see [integration verification](../development/integration.md).
 
 ## Objective

@@ -2,7 +2,7 @@
 
 ## Verify the stable dependency graph
 
-Use PHP 8.5.13 or any later 8.5 patch and Composer 2. Install with `composer update --prefer-dist`, then run `composer test` and `composer analyse`. The package uses the published CQRS 5 and Config 4 dependency graph. To check the minimum supported Symfony Lock version, run `composer update --with symfony/lock:8.1.0 --prefer-dist` before repeating both checks.
+Use PHP 8.5.13 or any later 8.5 patch and Composer 2. Install with `composer update --prefer-dist`, then run `composer test` and `composer analyse`. The unified package uses published CQRS 5, Config 4 and Lock 1.x. Check the minimum core Lock version with `composer update --with componenta/lock:1.0.0 --prefer-dist` before repeating both checks.
 
 CI checks the latest stable dependency graph and the specified minimum dependency version on PHP 8.5.13 and the current 8.5 patch. Release commits on `main` use the same test and static analysis matrix.
 
@@ -19,14 +19,7 @@ CI checks the latest stable dependency graph and the specified minimum dependenc
 
 ### Lock/retry composition
 
-The executable check uses native attributes, the real CQRS 5 `PipelineHandler`, and Symfony’s `InMemoryStore`. Run it from a fresh directory with both releases installed:
-
-```bash
-composer require componenta/cqrs-lock:4.0.0 componenta/cqrs-retry:4.0.0 --prefer-dist
-mkdir integration
-cp vendor/componenta/cqrs-lock/integration/lock-retry.php integration/
-php integration/lock-retry.php vendor/componenta/cqrs-retry/src
-```
+The executable check uses native attributes, the real CQRS pipeline and the core memory lease manager. From the current CQRS Lock checkout with Composer development dependencies installed, run `php integration/lock-retry.php /path/to/cqrs-retry/src` against the reviewed retry source checkout. The previous Symfony measurements above are historical; this script requires the consolidated branch.
 
 Expected result:
 

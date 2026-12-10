@@ -6,13 +6,13 @@ Resource locking for CQRS commands using string templates or native PHP callback
 
 ## Requirements and registration
 
-The v4 line requires PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4**, and Symfony Lock **8.1+** within the 8.x line.
+Requires PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4**, and Componenta Lock **1.x**. This branch is an unreleased breaking consolidation.
 
 ```bash
 composer require componenta/cqrs-lock
 ```
 
-Register the providers, configure `Symfony\Component\Lock\LockFactory` in the container, and add `Componenta\CQRS\Command\Middleware\ResourceLockMiddleware` to the command middleware chain:
+Register the providers, register an implementation of `Componenta\Lock\LeaseManagerInterface` in the container, and add `Componenta\CQRS\Command\Middleware\ResourceLockMiddleware` to the command middleware chain:
 
 ```php
 return [
@@ -21,14 +21,14 @@ return [
 ];
 ```
 
-The factory uses the configured `LockFactory` and CQRS `CommandMetadataProviderInterface`. The default metadata provider caches reflection descriptors and creates a new attribute on every lookup. Callback bodies run during dispatch, after metadata lookup, before lock acquisition.
+The factory uses the configured lease manager and CQRS `CommandMetadataProviderInterface`. The default metadata provider caches reflection descriptors and creates a new attribute on every lookup. Callback bodies run during dispatch, after metadata lookup, before lock acquisition.
 
 ## Template keys
 
 ```php
 use Componenta\CQRS\Lock\Attribute\Lock;
 
-#[Lock('account:{accountId}', ttl: 30.0, blocking: false)]
+#[Lock('account:{accountId}', ttlMilliseconds: 30_000, waitMilliseconds: 0)]
 final readonly class RebuildAccount
 {
     public function __construct(public int $accountId) {}
@@ -44,7 +44,7 @@ Use a callback when a resource key requires several values or application-specif
 ```php
 use Componenta\CQRS\Lock\Attribute\Lock;
 
-#[Lock(self::resourceKey(...), ttl: 30.0, blocking: false)]
+#[Lock(self::resourceKey(...), ttlMilliseconds: 30_000, waitMilliseconds: 0)]
 final readonly class RebuildProduct
 {
     public function __construct(
@@ -82,16 +82,14 @@ The public key type is `string|Closure`. A string always means a template, inclu
 | Setting | Default | Meaning |
 |---|---|---|
 | `key` | Required | String template or `Closure(object): string`. |
-| `ttl` | `300.0` | Positive finite duration in seconds, passed to Symfony Lock. |
-| `blocking` | `true` | Symfony store acquisition mode. |
+| `ttlMilliseconds` | `300_000` | Positive integer lease lifetime in milliseconds. |
+| `waitMilliseconds` | `300_000` | Nonnegative bounded wait; zero attempts immediately. |
 
-A callback exception, native type error, invalid result type, or blank result raises `Componenta\CQRS\Command\Exception\LockKeyResolutionException` before acquisition and handler execution. A callback throwable is retained as `previous`. Error text identifies the command class and required result contract without copying the key or payload. Attribute-materialization errors remain metadata-provider errors.
+A callback exception, invalid result type or blank result raises `LockKeyResolutionException` before acquisition. The exact resolved key must also satisfy the core contract (1–512 bytes, no ASCII controls); core validation failures propagate. The manager owns acquisition and its cleanup, and operational or indeterminate failures propagate without retry. A confirmed contention timeout raises `LockAcquisitionException`.
 
-The same resolved key is reentrant in one execution context. Different Fibers must acquire their own locks. Locks are released on handler success or failure. `LockReleaseException` reports a release failure; its `primaryFailure` and `releaseFailure` retain both failures when command execution also failed.
+Only exclusive leases are acquired. The core `LockWaiter` owns waiting; an application may supply a custom waiter via the middleware constructor. A non-expiring file lock is not a lease. For shared workers choose a real shared lease manager, not the process-local memory reference.
 
-If acquisition throws, the middleware checks ownership and releases any lock it acquired before the failure. If that cleanup fails, `LockReleaseException` retains the acquisition error and the cleanup error.
-
-The callback can mutate shared application objects like any PHP code. Reassigning its command argument does not replace the operation's command. Applications own key collisions, tenant/resource namespaces, and stable callback computations.
+Same-key nested dispatch shares the original lease only in the same execution context and only if it is still held; a nested dispatch does not extend its TTL. Independent Fibers must acquire their own leases. Release is conditional on the original ownership. A failed release or known loss of ownership raises `LockReleaseException`, preserving any primary handler error.
 
 ## Middleware order
 
@@ -99,7 +97,7 @@ The application controls middleware order. Placing policy before the lock avoids
 
 `ResourceLockMiddleware → RetryMiddleware` holds one lock across the retry attempts. `RetryMiddleware → ResourceLockMiddleware` resolves and acquires the key on each attempt. The callback does not add another lock or retry layer.
 
-The middleware does not refresh a lease during execution. Choose a TTL suitable for everything inside the locked section; a remote lease can expire before the handler finishes. Blocking follows the configured Symfony store and adds no middleware-level deadline.
+The middleware does not refresh a lease during execution. Choose a TTL suitable for the entire protected section; the lease may expire while the handler runs. Neither ownership inspection nor a successful release guarantees fencing or rollback of external effects. Use transactional or fenced operations where required.
 
 ## Development
 

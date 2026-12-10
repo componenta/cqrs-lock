@@ -14,7 +14,7 @@ final class LockExecutionState
     /** @var array<string, LeaseInterface> */
     private array $main = [];
 
-    /** @var WeakMap<Fiber, array<string, LeaseInterface>> */
+    /** @var WeakMap<object, array<string, LeaseInterface>> */
     private WeakMap $fibers;
 
     public function __construct()

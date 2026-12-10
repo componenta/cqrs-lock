@@ -12,9 +12,8 @@ use Componenta\CQRS\Command\OperationInterface;
 use Componenta\CQRS\Command\OperationResult;
 use Componenta\CQRS\Lock\Attribute\Lock;
 use Componenta\CQRS\Retry\Attribute\Retry;
-use Symfony\Component\Lock\Key;
-use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\Store\InMemoryStore;
+use Componenta\CQRS\Tests\Support\RecordingLeaseManager;
+use Componenta\Lock\MemoryLockManager;
 
 $package = dirname(__DIR__);
 $loader = require $package . '/vendor/autoload.php';
@@ -32,29 +31,11 @@ function verify(bool $condition, string $message): void
     }
 }
 
-final class CountingStore extends InMemoryStore
-{
-    public int $acquisitions = 0;
-    public int $releases = 0;
-
-    public function save(Key $key): void
-    {
-        parent::save($key);
-        ++$this->acquisitions;
-    }
-
-    public function delete(Key $key): void
-    {
-        parent::delete($key);
-        ++$this->releases;
-    }
-}
-
 #[Lock(static function (TopologyCommand $command): string {
     ++$command->keyCalls;
 
     return 'topology-resource';
-}, blocking: false)]
+}, waitMilliseconds: 0)]
 #[Retry(attempts: 3, delayMs: 0, when: static function (Throwable $failure, OperationInterface $operation, int $failedAttempt): bool {
     $operation->command->decisions[] = $failedAttempt;
 
@@ -68,10 +49,10 @@ final class TopologyCommand
 
 $results = [];
 foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
-    $store = new CountingStore();
-    $factory = new LockFactory($store);
+    $store = new RecordingLeaseManager();
+    $factory = $store->manager;
     $metadata = new ReflectionCommandMetadataProvider();
-    $lock = new ResourceLockMiddleware($factory, $metadata);
+    $lock = new ResourceLockMiddleware($store, $metadata);
     $retry = new RetryMiddleware($metadata);
     $command = new TopologyCommand();
     $operation = Operation::create($command);
@@ -80,7 +61,7 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
         public int $attempts = 0;
 
         public function __construct(
-            private LockFactory $factory,
+            private MemoryLockManager $factory,
             private OperationInterface $original,
             private OperationInterface $success,
         ) {}
@@ -88,8 +69,8 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
         public function handle(OperationInterface $operation): OperationInterface
         {
             verify($operation === $this->original, 'Every attempt must receive the original operation.');
-            $contender = $this->factory->createLock('topology-resource');
-            verify(!$contender->acquire(false), 'The real resource must stay locked during each handler attempt.');
+            $contender = $this->factory->tryAcquireLease('topology-resource', 1000);
+            verify($contender === null, 'The real resource must stay locked during each handler attempt.');
             if (++$this->attempts < 3) {
                 throw new RuntimeException('transient');
             }
@@ -103,17 +84,17 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
     verify($handler->attempts === 3, 'There must be three downstream attempts.');
     verify($command->decisions === [1, 2], 'Only failures with another attempt may be classified.');
     verify($command->keyCalls === $expectedAcquisitions, 'The key must be resolved once per lock middleware entry.');
-    verify($store->acquisitions === $expectedAcquisitions, 'Acquisition count must follow pipeline order.');
-    verify($store->releases === $expectedAcquisitions, 'Every acquisition must be released.');
+    verify(count($store->saved) === $expectedAcquisitions, 'Acquisition count must follow pipeline order.');
+    verify(count($store->deleted) === $expectedAcquisitions, 'Every acquisition must be released.');
     $results[$order] = [
         'attempts' => $handler->attempts,
         'keyCalls' => $command->keyCalls,
-        'acquisitions' => $store->acquisitions,
-        'releases' => $store->releases,
+        'acquisitions' => count($store->saved),
+        'releases' => count($store->deleted),
         'decisions' => $command->decisions,
     ];
-    $contender = $factory->createLock('topology-resource');
-    verify($contender->acquire(false), 'The resource must be available after the whole pipeline.');
+    $contender = $factory->tryAcquireLease('topology-resource', 1000);
+    verify($contender !== null, 'The resource must be available after the whole pipeline.');
     $contender->release();
 }
 
