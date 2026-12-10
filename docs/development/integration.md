@@ -19,7 +19,7 @@ CI checks the latest stable dependency graph and the specified minimum dependenc
 
 ### Lock/retry composition
 
-The executable check uses native attributes, the real CQRS pipeline and the core memory lease manager. From the current CQRS Lock checkout with Composer development dependencies installed, run `php integration/lock-retry.php /path/to/cqrs-retry/src` against the reviewed retry source checkout. The previous Symfony measurements above are historical; this script requires the consolidated branch.
+The executable check uses native attributes, the real CQRS pipeline and the core memory lease manager. From the current CQRS Lock checkout with Composer development dependencies installed, run `php integration/lock-retry.php vendor/componenta/cqrs-retry/src` against the installed stable development dependency `componenta/cqrs-retry:^4.0`. CI runs the same command after the standard suite. The previous Symfony measurements above are historical; this script requires the consolidated branch.
 
 Expected result:
 
@@ -29,3 +29,9 @@ Expected result:
 | Retry → Lock | 3 | `[1, 2]` | 3 | 3 | 3 |
 
 The check also proves that an independent lock contender fails during every handler attempt, the resource becomes available after the pipeline, every attempt sees the original operation, and the successful handler operation is returned exactly.
+
+## Unified core lease verification (2026-12-10)
+
+- RED at `5f721a16c6a86f2ce95ff4e8a90f4b181326b27b`: 47 passed, one new core integration failed at the Symfony-only constructor; four configurations reproduced the expected failure ([run](https://github.com/componenta/cqrs-lock/actions/runs/48582810415)).
+- Core integration and migration at `4944286f87059cd3eea60027a6db715c3042cc6f`: 52 tests, 274 assertions, all four PHP 8.5.13/current 8.5 and minimum/latest Lock configurations passed. PHPStan MAX, stable lock verification, platform check and Composer audit passed ([run](https://github.com/componenta/cqrs-lock/actions/runs/48583733634)). This is functional and static evidence, not a coverage or mutation measurement.
+- The current follow-up CI adds the stable Retry development dependency and both middleware order checks. Its results are tracked independently. No version published.

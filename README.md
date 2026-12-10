@@ -6,7 +6,7 @@ Resource locking for CQRS commands using string templates or native PHP callback
 
 ## Requirements and registration
 
-Requires PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4**, and Componenta Lock **1.x**. This branch is an unreleased breaking consolidation.
+Requires 64-bit PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4**, and Componenta Lock **1.x**. This branch is an unreleased breaking consolidation.
 
 ```bash
 composer require componenta/cqrs-lock
@@ -97,7 +97,7 @@ The application controls middleware order. Placing policy before the lock avoids
 
 `ResourceLockMiddleware → RetryMiddleware` holds one lock across the retry attempts. `RetryMiddleware → ResourceLockMiddleware` resolves and acquires the key on each attempt. The callback does not add another lock or retry layer.
 
-The middleware does not refresh a lease during execution. Choose a TTL suitable for the entire protected section; the lease may expire while the handler runs. Neither ownership inspection nor a successful release guarantees fencing or rollback of external effects. Use transactional or fenced operations where required.
+The middleware does not refresh a lease during execution. Choose a TTL suitable for the entire protected section; the lease may expire while the handler runs. Neither ownership inspection nor a successful release guarantees fencing or rollback of external effects. Use transactional or fenced operations where required. A surrounding retry policy must not blindly retry indeterminate acquisition or a release failure after the command has run.
 
 ## Development
 

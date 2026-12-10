@@ -8,9 +8,11 @@
         "componenta/cqrs": "^5.0",
         "componenta/lock": "^1.0",
         "php": "^8.5.13",
+        "php-64bit": "*",
         "psr/container": "^2.0"
     },
     "require-dev": {
+        "componenta/cqrs-retry": "^4.0",
         "pestphp/pest": "^4.0",
         "phpstan/phpstan": "^2.0"
     },
