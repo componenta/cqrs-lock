@@ -53,16 +53,21 @@ final class TopologyCommand
 }
 
 $results = [];
-foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
+foreach ([
+    ['lock-then-retry', false],
+    ['retry-then-lock', false],
+    ['lock-then-retry', true],
+    ['retry-then-lock', true],
+] as [$order, $interrupt]) {
     $clock = new ManualMonotonicClock();
     $store = new RecordingLeaseManager($clock->nowNanoseconds(...));
     $factory = $store->manager;
     $metadata = new ReflectionCommandMetadataProvider();
     $lock = new ResourceLockMiddleware($store, $metadata);
-    $sleeper = new class ($clock, $factory, $order === 'lock-then-retry') implements SleeperInterface {
+    $sleeper = new class ($clock, $factory, $order === 'lock-then-retry', $interrupt) implements SleeperInterface {
         public array $waits = [];
         private ManualSleeper $native;
-        public function __construct(ManualMonotonicClock $clock, private MemoryLockManager $manager, private bool $expectHeld)
+        public function __construct(ManualMonotonicClock $clock, private MemoryLockManager $manager, private bool $expectHeld, private bool $interrupt)
         {
             $this->native = new ManualSleeper($clock);
         }
@@ -74,7 +79,9 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
             if ($probe !== null) {
                 verify($probe->release(), 'Wait probe must release its own ownership.');
             }
-            $this->native->sleepMicroseconds($microseconds);
+            // An interruptible sleeper can return before the requested interval.
+            // Every 4 ms delay is split into an actual 1.5 ms wait and a 2.5 ms wait.
+            $this->native->sleepMicroseconds($this->interrupt && count($this->waits) % 2 === 1 ? 1_500 : $microseconds);
         }
     };
     $retry = new RetryMiddleware($metadata, executor: new RetryExecutor($sleeper, $clock));
@@ -111,13 +118,13 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
     $expectedAcquisitions = $order === 'lock-then-retry' ? 1 : 3;
     verify($handler->attempts === 3, 'There must be three downstream attempts.');
     verify($handler->starts === [0, 6_000_000, 12_000_000], 'Every retry must respect work time and the full delay.');
-    verify($sleeper->waits === [4_000, 4_000], 'Exactly two 4 ms delays are expected.');
+    verify($sleeper->waits === ($interrupt ? [4_000, 2_500, 4_000, 2_500] : [4_000, 4_000]), 'The complete delay must survive early sleeper returns.');
     verify($clock->nowNanoseconds() === 14_000_000, 'The pipeline must account for all work and waits.');
     verify($command->decisions === [1, 2], 'Only failures with another attempt may be classified.');
     verify($command->keyCalls === $expectedAcquisitions, 'The key must be resolved once per lock middleware entry.');
     verify(count($store->saved) === $expectedAcquisitions, 'Acquisition count must follow pipeline order.');
     verify(count($store->deleted) === $expectedAcquisitions, 'Every acquisition must be released.');
-    $results[$order] = [
+    $results[$order . ($interrupt ? '-interrupted' : '')] = [
         'attempts' => $handler->attempts,
         'keyCalls' => $command->keyCalls,
         'acquisitions' => count($store->saved),
