@@ -252,3 +252,39 @@ it('preserves a lazy command initialization failure as a resource-key resolution
             ->and($error->getMessage())->toContain('Cannot read property', "'value'", LazyLockPropertyCommand::class, 'Lazy command initialization failed.');
     }
 })->with(['ghost' => [false], 'proxy' => [true]]);
+
+
+it('resolves a successfully initialized lazy property before acquiring its exact resource', function (bool $proxy): void {
+    $initializations = 0;
+    $reflection = new ReflectionClass(LazyLockPropertyCommand::class);
+    if ($proxy) {
+        $command = $reflection->newLazyProxy(static function () use (&$initializations): LazyLockPropertyCommand {
+            ++$initializations;
+            $actual = new LazyLockPropertyCommand();
+            $actual->value = 'initialized';
+            return $actual;
+        });
+    } else {
+        $command = $reflection->newLazyGhost(static function (LazyLockPropertyCommand $object) use (&$initializations): void {
+            ++$initializations;
+            $object->value = 'initialized';
+        });
+    }
+    $manager = new MemoryLockManager(static fn (): int => 0);
+    $middleware = new ResourceLockMiddleware($manager, lockTestMetadata(new Lock('audit:{value}', waitMilliseconds: 0)));
+    $operation = Operation::create($command);
+    $handler = new class ($manager, $operation) implements OperationHandlerInterface {
+        public function __construct(private MemoryLockManager $manager, private OperationInterface $original) {}
+        public function handle(OperationInterface $operation): OperationInterface
+        {
+            expect($operation)->toBe($this->original)
+                ->and($this->manager->tryAcquireLease('audit:initialized', 1))->toBeNull();
+            return $operation;
+        }
+    };
+    expect($middleware->execute($operation, $handler))->toBe($operation)
+        ->and($initializations)->toBe(1);
+    $probe = $manager->tryAcquireLease('audit:initialized', 1);
+    expect($probe)->not->toBeNull();
+    expect($probe->release())->toBeTrue();
+})->with(['ghost' => [false], 'proxy' => [true]]);

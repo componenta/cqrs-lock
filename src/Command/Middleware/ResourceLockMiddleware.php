@@ -151,18 +151,21 @@ final readonly class ResourceLockMiddleware implements MiddlewareInterface
             );
         }
 
-        if (!$property->isInitialized($command)) {
+        try {
+            // Both the initialization check and the read can invoke a native
+            // lazy-object initializer. Preserve either failure's original cause.
+            $initialized = $property->isInitialized($command);
+            $value = $initialized ? $property->getValue($command) : null;
+        } catch (Throwable $exception) {
             throw new LockKeyResolutionException(
-                "Property '$name' is not initialized on " . $command::class,
+                sprintf("Cannot read property '%s' on %s: %s", $name, $command::class, $exception->getMessage()),
+                previous: $exception,
             );
         }
 
-        try {
-            $value = $property->getValue($command);
-        } catch (Throwable $exception) {
+        if (!$initialized) {
             throw new LockKeyResolutionException(
-                "Cannot read property '$name' on " . $command::class . ": {$exception->getMessage()}",
-                previous: $exception,
+                "Property '$name' is not initialized on " . $command::class,
             );
         }
 
