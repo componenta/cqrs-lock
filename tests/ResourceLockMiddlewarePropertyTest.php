@@ -224,3 +224,31 @@ it('preserves a stored value conversion failure before acquiring a lock', functi
         expect($error->getPrevious())->toBe($failure);
     }
 });
+
+
+final class LazyLockPropertyCommand
+{
+    public string $value = 'resource';
+}
+
+it('preserves a lazy command initialization failure as a resource-key resolution error', function (bool $proxy): void {
+    $failure = new DomainException('Lazy command initialization failed.');
+    $reflection = new ReflectionClass(LazyLockPropertyCommand::class);
+    $initializer = static fn (): never => throw $failure;
+    $command = $proxy
+        ? $reflection->newLazyProxy($initializer)
+        : $reflection->newLazyGhost($initializer);
+    $manager = $this->createMock(LeaseManagerInterface::class);
+    $manager->expects($this->never())->method('tryAcquireLease');
+    $handler = $this->createMock(OperationHandlerInterface::class);
+    $handler->expects($this->never())->method('handle');
+    $middleware = new ResourceLockMiddleware($manager, lockTestMetadata(new Lock('audit:{value}', waitMilliseconds: 0)));
+
+    try {
+        $middleware->execute(Operation::create($command), $handler);
+        test()->fail('Expected the lazy property read to fail.');
+    } catch (LockKeyResolutionException $error) {
+        expect($error->getPrevious())->toBe($failure)
+            ->and($error->getMessage())->toContain('Cannot read property', "'value'", LazyLockPropertyCommand::class, 'Lazy command initialization failed.');
+    }
+})->with(['ghost' => [false], 'proxy' => [true]]);
