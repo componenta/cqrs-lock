@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+use Componenta\Backoff\FixedBackoff;
+use Componenta\Clock\ManualMonotonicClock;
+use Componenta\Clock\ManualSleeper;
+use Componenta\Clock\SleeperInterface;
+use Componenta\Retry\RetryExecutor;
 use Componenta\CQRS\Command\Metadata\ReflectionCommandMetadataProvider;
 use Componenta\CQRS\Command\Middleware\OperationHandlerInterface;
 use Componenta\CQRS\Command\Middleware\PipelineHandler;
@@ -35,8 +40,8 @@ function verify(bool $condition, string $message): void
     ++$command->keyCalls;
 
     return 'topology-resource';
-}, waitMilliseconds: 0)]
-#[Retry(attempts: 3, delayMs: 0, when: static function (Throwable $failure, OperationInterface $operation, int $failedAttempt): bool {
+}, ttlMilliseconds: 100, waitMilliseconds: 0)]
+#[Retry(maxAttempts: 3, backoff: new FixedBackoff(4), maxElapsedMilliseconds: 20, when: static function (Throwable $failure, OperationInterface $operation, int $failedAttempt): bool {
     $operation->command->decisions[] = $failedAttempt;
 
     return $failure instanceof RuntimeException;
@@ -49,21 +54,42 @@ final class TopologyCommand
 
 $results = [];
 foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
-    $store = new RecordingLeaseManager();
+    $clock = new ManualMonotonicClock();
+    $store = new RecordingLeaseManager($clock->nowNanoseconds(...));
     $factory = $store->manager;
     $metadata = new ReflectionCommandMetadataProvider();
     $lock = new ResourceLockMiddleware($store, $metadata);
-    $retry = new RetryMiddleware($metadata);
+    $sleeper = new class ($clock, $factory, $order === 'lock-then-retry') implements SleeperInterface {
+        public array $waits = [];
+        private ManualSleeper $native;
+        public function __construct(ManualMonotonicClock $clock, private MemoryLockManager $manager, private bool $expectHeld)
+        {
+            $this->native = new ManualSleeper($clock);
+        }
+        public function sleepMicroseconds(int $microseconds): void
+        {
+            $this->waits[] = $microseconds;
+            $probe = $this->manager->tryAcquireLease('topology-resource', 1);
+            verify(($probe === null) === $this->expectHeld, 'Resource ownership during retry wait must follow middleware order.');
+            if ($probe !== null) {
+                verify($probe->release(), 'Wait probe must release its own ownership.');
+            }
+            $this->native->sleepMicroseconds($microseconds);
+        }
+    };
+    $retry = new RetryMiddleware($metadata, executor: new RetryExecutor($sleeper, $clock));
     $command = new TopologyCommand();
     $operation = Operation::create($command);
     $success = $operation->withResult(new OperationResult('done'));
-    $handler = new class ($factory, $operation, $success) implements OperationHandlerInterface {
+    $handler = new class ($factory, $operation, $success, $clock) implements OperationHandlerInterface {
         public int $attempts = 0;
+        public array $starts = [];
 
         public function __construct(
             private MemoryLockManager $factory,
             private OperationInterface $original,
             private OperationInterface $success,
+            private ManualMonotonicClock $clock,
         ) {}
 
         public function handle(OperationInterface $operation): OperationInterface
@@ -71,6 +97,8 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
             verify($operation === $this->original, 'Every attempt must receive the original operation.');
             $contender = $this->factory->tryAcquireLease('topology-resource', 1000);
             verify($contender === null, 'The real resource must stay locked during each handler attempt.');
+            $this->starts[] = $this->clock->nowNanoseconds();
+            $this->clock->advance(2_000_000);
             if (++$this->attempts < 3) {
                 throw new RuntimeException('transient');
             }
@@ -82,6 +110,9 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
     verify($pipeline->handle($operation) === $success, 'The exact successful handler result must be returned.');
     $expectedAcquisitions = $order === 'lock-then-retry' ? 1 : 3;
     verify($handler->attempts === 3, 'There must be three downstream attempts.');
+    verify($handler->starts === [0, 6_000_000, 12_000_000], 'Every retry must respect work time and the full delay.');
+    verify($sleeper->waits === [4_000, 4_000], 'Exactly two 4 ms delays are expected.');
+    verify($clock->nowNanoseconds() === 14_000_000, 'The pipeline must account for all work and waits.');
     verify($command->decisions === [1, 2], 'Only failures with another attempt may be classified.');
     verify($command->keyCalls === $expectedAcquisitions, 'The key must be resolved once per lock middleware entry.');
     verify(count($store->saved) === $expectedAcquisitions, 'Acquisition count must follow pipeline order.');
@@ -92,6 +123,9 @@ foreach (['lock-then-retry', 'retry-then-lock'] as $order) {
         'acquisitions' => count($store->saved),
         'releases' => count($store->deleted),
         'decisions' => $command->decisions,
+        'waitMicroseconds' => $sleeper->waits,
+        'attemptStartNanoseconds' => $handler->starts,
+        'elapsedMilliseconds' => intdiv($clock->nowNanoseconds(), 1_000_000),
     ];
     $contender = $factory->tryAcquireLease('topology-resource', 1000);
     verify($contender !== null, 'The resource must be available after the whole pipeline.');

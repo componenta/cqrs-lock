@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\CQRS\Tests\Support;
 
+use Closure;
 use Componenta\Lock\LeaseInterface;
 use Componenta\Lock\LeaseManagerInterface;
 use Componenta\Lock\LockMode;
@@ -18,9 +19,10 @@ final class RecordingLeaseManager implements LeaseManagerInterface
     public array $deleted = [];
     public readonly MemoryLockManager $manager;
 
-    public function __construct()
+    /** @param (Closure(): int)|null $clock */
+    public function __construct(?Closure $clock = null)
     {
-        $this->manager = new MemoryLockManager(static fn (): int => 0);
+        $this->manager = new MemoryLockManager($clock ?? static fn (): int => 0);
     }
 
     public function tryAcquireLease(string $key, int $ttlMilliseconds, LockMode $mode = LockMode::Exclusive): ?LeaseInterface

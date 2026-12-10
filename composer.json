@@ -12,7 +12,8 @@
         "psr/container": "^2.0"
     },
     "require-dev": {
-        "componenta/cqrs-retry": "^4.0",
+        "componenta/clock": "^2.0",
+        "componenta/cqrs-retry": "^5.0",
         "pestphp/pest": "^4.0",
         "phpstan/phpstan": "^2.0"
     },
