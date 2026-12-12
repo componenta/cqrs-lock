@@ -6,7 +6,9 @@ Resource locking for CQRS commands using string templates or native PHP callback
 
 ## Requirements and registration
 
-Requires 64-bit PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4**, and Componenta Lock **1.x**. This branch is an unreleased breaking consolidation.
+Requires 64-bit PHP **8.5.13+**, Componenta CQRS **5**, Componenta Config **4.1**, and Componenta Lock **2.x**. This branch is an unreleased breaking consolidation.
+
+`ResourceLockMiddlewareFactory` accepts `Componenta\Config\ContainerValue`. It checks `LeaseManagerInterface` and `CommandMetadataProviderInterface` when resolving the middleware.
 
 ```bash
 composer require componenta/cqrs-lock

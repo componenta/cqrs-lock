@@ -4,7 +4,9 @@ Middleware для эксклюзивной аренды ресурса при в
 
 ## Подключение
 
-64-битный PHP 8.5.13+, CQRS 5, Config 4, Lock 2.x. Зарегистрируйте в контейнере `Componenta\Lock\LeaseManagerInterface` и провайдеры CQRS и CQRS Lock, добавьте `ResourceLockMiddleware` в цепочку обработки команд.
+64-битный PHP 8.5.13+, CQRS 5, Config 4.1, Lock 2.x. Зарегистрируйте в контейнере `Componenta\Lock\LeaseManagerInterface` и провайдеры CQRS и CQRS Lock, добавьте `ResourceLockMiddleware` в цепочку обработки команд.
+
+`ResourceLockMiddlewareFactory` принимает `Componenta\Config\ContainerValue`. При создании middleware проверяются типы `LeaseManagerInterface` и `CommandMetadataProviderInterface`.
 
 ```php
 use Componenta\CQRS\Lock\Attribute\Lock;
