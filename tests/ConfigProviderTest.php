@@ -55,7 +55,7 @@ it('uses discovered metadata to hold and release the configured lock', function 
             return $operation->withResult(new OperationResult($probe !== null));
         }
     };
-    $result = $container->get(ResourceLockMiddleware::class)->execute(Operation::create($command), $handler);
+    $result = $container->service(ResourceLockMiddleware::class)->execute(Operation::create($command), $handler);
     expect($result->result?->value)->toBeFalse();
     $probe = $locks->tryAcquireLease('provider.contract', 1000);
     expect($probe)->not->toBeNull();

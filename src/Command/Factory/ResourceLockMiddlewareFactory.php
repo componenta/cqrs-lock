@@ -14,8 +14,8 @@ final class ResourceLockMiddlewareFactory
     public function __invoke(ContainerValue $container): ResourceLockMiddleware
     {
         return new ResourceLockMiddleware(
-            leases: $container->get(LeaseManagerInterface::class),
-            metadata: $container->get(CommandMetadataProviderInterface::class),
+            leases: $container->service(LeaseManagerInterface::class),
+            metadata: $container->service(CommandMetadataProviderInterface::class),
         );
     }
 }
