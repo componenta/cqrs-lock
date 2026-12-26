@@ -90,7 +90,7 @@ it('rejects virtual and backed hooked properties before reading or acquiring the
         $middleware->execute(Operation::create(new $commandClass()), $handler);
         test()->fail('Expected lock-key resolution to reject a hooked property.');
     } catch (LockKeyResolutionException $exception) {
-        expect($exception->getMessage())->toContain('stored property without hooks', $commandClass, "'value'");
+        expect($exception->getMessage())->toBe("Property 'value' on $commandClass must be a stored property without hooks");
     }
 
     expect($commandClass::$reads)->toBe(0);
@@ -147,17 +147,14 @@ it('rejects unusable stored properties before acquiring a resource lock or invok
         $middleware->execute(Operation::create($command), $handler);
         test()->fail('Expected resource key resolution failure.');
     } catch (LockKeyResolutionException $failure) {
-        expect($failure->getMessage())->toContain($message, $command::class);
-        if ($message !== 'resolved to empty string') {
-            expect($failure->getMessage())->toContain("'value'");
-        }
+        expect($failure->getMessage())->toBe(sprintf($message, $command::class));
     }
 })->with([
-    'missing property' => [new stdClass(), 'does not exist'],
-    'static property' => [new class { public static string $value = 'static'; }, 'must not be static'],
-    'uninitialized property' => [new class { public string $value; }, 'is not initialized'],
-    'unsupported array' => [new class { public array $value = []; }, 'not convertible to string'],
-    'empty resolved key' => [new class { public string $value = ''; }, 'resolved to empty string'],
+    'missing property' => [new stdClass(), "Property 'value' does not exist on %s"],
+    'static property' => [new class { public static string $value = 'static'; }, "Property 'value' on %s must not be static"],
+    'uninitialized property' => [new class { public string $value; }, "Property 'value' is not initialized on %s"],
+    'unsupported array' => [new class { public array $value = []; }, "Property 'value' on %s is not convertible to string"],
+    'empty resolved key' => [new class { public string $value = ''; }, 'Lock key resolved to empty string for %s'],
 ]);
 
 it('holds the lease for the exact canonical key of a stored value', function (mixed $value, string $key): void {
