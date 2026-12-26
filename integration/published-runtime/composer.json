@@ -1,0 +1,18 @@
+{
+    "require": {
+        "componenta/cqrs-lock": "dev-runtime-smoke"
+    },
+    "repositories": {
+        "candidate": {
+            "type": "path",
+            "url": "../package",
+            "options": {
+                "symlink": false,
+                "versions": {
+                    "componenta/cqrs-lock": "dev-runtime-smoke"
+                }
+            }
+        }
+    },
+    "prefer-stable": true
+}
